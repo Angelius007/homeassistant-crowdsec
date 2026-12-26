@@ -1,0 +1,289 @@
+title: Security Center
+views:
+  - title: CrowdSec SOC
+    icon: mdi:shield-lock
+    type: sections
+    subview: false
+    badges:
+      - type: entity
+        show_name: true
+        show_state: true
+        show_icon: true
+        entity: sensor.crowdsec_bouncer_status
+        name: Firewall bouncer
+        icon: mdi:lan-connect
+      - type: entity
+        entity: sensor.crowdsec_decisions
+        name: Décisions actives
+        icon: mdi:shield-lock
+        show_name: true
+        show_state: true
+        show_icon: true
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Protection & décisions
+            icon: mdi:shield-check-outline
+          - type: markdown
+            title: État des services
+            content: >
+              {% set api = states('sensor.crowdsec_bouncer_status') %}
+
+              {% set e = 'sensor.crowdsec_firewall_metrics' %}
+
+              {% set report = state_attr(e, 'last_report') | float(0) %}
+
+              {% set age = (as_timestamp(now()) - report) / 60 %}
+
+              ### {{ '🟢 Firewall bouncer : connecté' if api == 'online' else
+              '🔴 Firewall bouncer : communication à vérifier' }}
+
+              {% if states(e) in ['unknown', 'unavailable'] or report <= 0 %}
+
+              ⚪ **Firewall : télémétrie indisponible**
+
+              {% elif 0 <= age <= 45 %}
+
+              🟢 **Firewall : rapport récent** — il y a {{ age | int }} min
+
+              {% else %}
+
+              🟠 **Firewall : rapport à vérifier**
+
+              {% endif %}
+
+              {% if report > 0 %}
+
+              Dernier rapport : {{ report | timestamp_custom('%d/%m/%Y à %H:%M',
+              true) }}
+
+              {% endif %}
+          - type: sensor
+            entity: sensor.crowdsec_decisions
+            name: Décisions actives
+            icon: mdi:block-helper
+            graph: line
+            detail: 2
+            hours_to_show: 48
+            grid_options:
+              columns: 12
+          - type: custom:apexcharts-card
+            chart_type: donut
+            header:
+              show: true
+              title: Répartition des décisions actives
+              show_states: true
+              colorize_states: true
+            apex_config:
+              chart:
+                height: 280
+              legend:
+                position: bottom
+              plotOptions:
+                pie:
+                  donut:
+                    size: 65%
+                    labels:
+                      show: true
+                      total:
+                        show: true
+                        label: Décisions actives
+            series:
+              - entity: sensor.crowdsec_decisions
+                attribute: capi
+                name: Communauté
+                color: '#42A2E8'
+              - entity: sensor.crowdsec_decisions
+                attribute: crowdsec
+                name: CrowdSec local
+                color: '#E6A23C'
+              - entity: sensor.crowdsec_decisions
+                attribute: manual
+                name: Bans manuels
+                color: '#A78BFA'
+              - entity: sensor.crowdsec_decisions
+                attribute: imported
+                name: Blacklist importée
+                color: '#22C55E'
+          - type: markdown
+            content: >
+              Les décisions comprennent les bannissements d'IP et de plages IP,
+              ainsi que les listes communautaires. Leur nombre ne mesure pas
+              directement les attaques bloquées.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Trafic firewall
+            icon: mdi:wall-fire
+          - type: sensor
+            entity: sensor.crowdsec_firewall_metrics
+            name: Paquets bloqués (période)
+            icon: mdi:shield-alert-outline
+            graph: line
+            detail: 2
+            hours_to_show: 24
+            grid_options:
+              columns: 12
+          - type: markdown
+            title: Bilan réseau
+            content: >
+              {% set e = 'sensor.crowdsec_firewall_metrics' %}
+
+              {% set packets = state_attr(e, 'processed_packets') %}
+
+              {% set bytes = state_attr(e, 'processed_bytes') %}
+
+              {% set dropped = state_attr(e, 'dropped_bytes') %}
+
+              {% if states(e) not in ['unknown', 'unavailable'] %}
+
+              | Indicateur | Valeur |
+
+              | :--- | ---: |
+
+              | Paquets traités | {{ ('{:,.0f}'.format(packets | float) |
+              replace(',', ' ')) if packets is not none else '—' }} |
+
+              | Paquets bloqués | {{ '{:,.0f}'.format(states(e) | float(0)) |
+              replace(',', ' ') }} |
+
+              | Volume traité | {{ ((bytes | float(0)) / 1000000000) | round(2)
+              if bytes is not none else '—' }} Go |
+
+              | Volume bloqué | {{ ((dropped | float(0)) / 1000) | round(2) if
+              dropped is not none else '—' }} ko |
+
+              {% else %}
+
+              ⚪ En attente des métriques du firewall.
+
+              {% endif %}
+          - type: markdown
+            content: >
+              Le graphique montre l'évolution du compteur disponible sur les
+              dernières 24 h. Les valeurs sont calculées sur la période de
+              conservation des métriques CrowdSec.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Origines & événements
+            icon: mdi:radar
+          - type: markdown
+            title: Paquets bloqués par origine
+            content: >
+              {% set e = 'sensor.crowdsec_firewall_metrics' %}
+
+              {% if states(e) not in ['unknown', 'unavailable'] %}
+
+              {% set total = states(e) | float(0) %}
+
+              {% set origins = [
+                ('🌍 Communauté (CAPI)', 'dropped_capi'),
+                ('🚨 Détection locale', 'dropped_crowdsec'),
+                ('✋ Bans manuels', 'dropped_manual'),
+                ('📋 Blacklist importée', 'dropped_import')
+              ] %}
+
+              | Origine | Paquets | Part |
+
+              | :--- | ---: | ---: |
+
+              {% for label, key in origins -%}
+
+              {% set n = state_attr(e, key) -%}
+
+              | {{ label }} | {{ '{:,.0f}'.format(n | float(0)) | replace(',', '
+              ') if n is not none else '—' }} | {{ (((n | float(0)) / total *
+              100) | round(1) ~ ' %') if total > 0 and n is not none else '—' }}
+              |
+
+              {% endfor %}
+
+              {% else %}
+
+              ⚪ En attente des métriques par origine.
+
+              {% endif %}
+          - type: custom:apexcharts-card
+            chart_type: donut
+            header:
+              show: true
+              title: Répartition des blocages
+            apex_config:
+              chart:
+                height: 280
+              legend:
+                position: bottom
+              plotOptions:
+                pie:
+                  donut:
+                    size: 65%
+                    labels:
+                      show: true
+                      total:
+                        show: true
+                        label: Paquets bloqués
+            series:
+              - entity: sensor.crowdsec_firewall_metrics
+                attribute: dropped_capi
+                name: Communauté
+                color: '#42A2E8'
+              - entity: sensor.crowdsec_firewall_metrics
+                attribute: dropped_crowdsec
+                name: CrowdSec local
+                color: '#E6A23C'
+              - entity: sensor.crowdsec_firewall_metrics
+                attribute: dropped_manual
+                name: Bans manuels
+                color: '#A78BFA'
+              - entity: sensor.crowdsec_firewall_metrics
+                attribute: dropped_import
+                name: Blacklist importée
+                color: '#22C55E'
+      - type: grid
+        cards:
+          - type: heading
+            heading: Dernières détections
+            heading_style: title
+            icon: mdi:account-alert
+          - type: markdown
+            title: 🚨 Dernière détection locale
+            content: |
+              {% set s = 'sensor.crowdsec_last_local_decision' %}
+              {% if has_value(s) %}
+                ## {{ states(s) }}
+
+                - **Origine :** {{ state_attr(s, 'origin') }}
+                - **Scénario :** {{ state_attr(s, 'scenario') }}
+                - **Portée :** {{ state_attr(s, 'scope') }}
+                - **Action :** {{ state_attr(s, 'type') }}
+
+                {% set ts = state_attr(s, 'created_ts') | int(0) %}
+                {% if ts > 0 %}
+                  Détection : {{ ts | timestamp_custom('%d/%m/%Y à %Hh%M', true) }}
+                {% endif %}
+              {% else %}
+                Aucune décision locale disponible.
+              {% endif %}
+          - type: markdown
+            title: 🌐 Dernier ban communautaire
+            content: |
+              {% set s = 'sensor.crowdsec_last_capi_decision' %}
+              {% if has_value(s) %}
+                ## {{ states(s) }}
+
+                - **Origine :** {{ state_attr(s, 'origin') }}
+                - **Scénario :** {{ state_attr(s, 'scenario') }}
+                - **Portée :** {{ state_attr(s, 'scope') }}
+                - **Action :** {{ state_attr(s, 'type') }}
+
+                {% set ts = state_attr(s, 'created_ts') | int(0) %}
+                {% if ts > 0 %}
+                  Enregistrement : {{ ts | timestamp_custom('%d/%m/%Y à %Hh%M', true) }}
+                {% endif %}
+              {% else %}
+                Aucune décision communautaire disponible.
+              {% endif %}
+    max_columns: 4
+    cards: []
