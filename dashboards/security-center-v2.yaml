@@ -68,6 +68,11 @@ views:
             hours_to_show: 48
             grid_options:
               columns: 12
+          - type: markdown
+            content: >
+              Les décisions comprennent les bannissements d'IP et de plages IP,
+              ainsi que les listes communautaires. Leur nombre ne mesure pas
+              directement les attaques bloquées.
           - type: custom:apexcharts-card
             chart_type: donut
             header:
@@ -106,11 +111,6 @@ views:
                 attribute: imported
                 name: Blacklist importée
                 color: '#22C55E'
-          - type: markdown
-            content: >
-              Les décisions comprennent les bannissements d'IP et de plages IP,
-              ainsi que les listes communautaires. Leur nombre ne mesure pas
-              directement les attaques bloquées.
       - type: grid
         cards:
           - type: heading
@@ -125,6 +125,11 @@ views:
             hours_to_show: 24
             grid_options:
               columns: 12
+          - type: markdown
+            content: >
+              Le graphique montre l'évolution du compteur disponible sur les
+              dernières 24 h. Les valeurs sont calculées sur la période de
+              conservation des métriques CrowdSec.
           - type: markdown
             title: Bilan réseau
             content: >
@@ -160,10 +165,93 @@ views:
 
               {% endif %}
           - type: markdown
+            title: Alertes locales
             content: >
-              Le graphique montre l'évolution du compteur disponible sur les
-              dernières 24 h. Les valeurs sont calculées sur la période de
-              conservation des métriques CrowdSec.
+              {% set e = 'sensor.crowdsec_alert_stats' %}
+
+              {% if has_value(e) %}
+
+              | Indicateur | Valeur |
+
+              | :--- | ---: |
+
+              | Alertes (24 h) | **{{ states(e) | int(0) }}** |
+
+              | Alertes (7 j) | {{ state_attr(e, 'alerts_7d') | int(0) }} |
+
+              | IP distinctes (24 h) | {{ state_attr(e, 'unique_ips_24h') |
+              int(0) }} |
+
+              | Événements (24 h) | {{ state_attr(e, 'events_24h') | int(0) }} |
+
+
+              *Alertes locales conservées, hors simulations.*
+
+              {% else %}
+
+              ⚪ Données des alertes indisponibles.
+
+              {% endif %}
+            grid_options:
+              columns: 12
+          - type: custom:apexcharts-card
+            graph_span: 24h
+            span:
+              end: hour
+            header:
+              show: true
+              title: Alertes locales par heure
+              show_states: false
+            apex_config:
+              chart:
+                height: 190
+              xaxis:
+                labels:
+                  datetimeUTC: false
+              tooltip:
+                x:
+                  formatter: |
+                    EVAL:function(value) {
+                      return new Date(Number(value) - 1800000).toLocaleString('fr-FR', {
+                        day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+                      }) + ' (début du créneau)';
+                    }
+            yaxis:
+              - min: 0
+                decimals: 0
+            series:
+              - entity: sensor.crowdsec_alert_stats
+                name: Alertes
+                type: column
+                color: '#E5AD49'
+                float_precision: 0
+                data_generator: >
+                  if (['unknown', 'unavailable'].includes(entity.state)) return
+                  [];
+
+                  const raw = entity.attributes.hourly;
+
+                  let rows;
+
+                  try {
+                    rows = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                  } catch (e) {
+                    return [];
+                  }
+
+                  if (!Array.isArray(rows)) return [];
+
+                  const counts = new Map(rows.map(r => [Number(r.ts) * 1000,
+                  Number(r.count)]));
+
+                  const latest = Math.floor(Date.now() / 3600000) * 3600000;
+
+                  return Array.from({length: 24}, (_, i) => {
+                    const hour = latest - (23 - i) * 3600000;
+                    return [hour + 1800000, counts.get(hour) ?? 0];
+                  });
+            grid_options:
+              columns: 12
       - type: grid
         cards:
           - type: heading
@@ -241,6 +329,107 @@ views:
                 attribute: dropped_import
                 name: Blacklist importée
                 color: '#22C55E'
+          - type: markdown
+            title: Pays des alertes locales (24 h)
+            content: >
+              {% set e = 'sensor.crowdsec_alert_stats' %}
+
+              {% set raw = state_attr(e, 'countries_24h') %}
+
+              {% set data = (raw | from_json([])) if raw is string else (raw or
+              []) %}
+
+              {% set total = states(e) | int(0) %}
+
+              {% set names = {
+                'FR':'🇫🇷 France', 'US':'🇺🇸 États-Unis', 'CN':'🇨🇳 Chine',
+                'RU':'🇷🇺 Russie', 'DE':'🇩🇪 Allemagne', 'NL':'🇳🇱 Pays-Bas',
+                'GB':'🇬🇧 Royaume-Uni', 'IN':'🇮🇳 Inde', 'BR':'🇧🇷 Brésil',
+                'SG':'🇸🇬 Singapour', 'HK':'🇭🇰 Hong Kong', 'JP':'🇯🇵 Japon',
+                'KR':'🇰🇷 Corée du Sud', 'CA':'🇨🇦 Canada', 'UA':'🇺🇦 Ukraine',
+                'PL':'🇵🇱 Pologne', 'VN':'🇻🇳 Vietnam', 'ID':'🇮🇩 Indonésie',
+                'TR':'🇹🇷 Turquie', 'IT':'🇮🇹 Italie', 'ES':'🇪🇸 Espagne',
+                'AU':'🇦🇺 Australie', 'SE':'🇸🇪 Suède', 'BE':'🇧🇪 Belgique',
+                'CH':'🇨🇭 Suisse', '??':'🌍 Inconnu'
+              } %}
+
+              {% if not has_value(e) %}
+
+              ⚪ Données indisponibles.
+
+              {% elif data %}
+
+              | Pays | Alertes | Part |
+
+              | :--- | ---: | ---: |
+
+              {% for p in data -%}
+
+              | {{ names.get(p.country, p.country) | replace('|', '/') | e }} |
+              {{ p.count }} | {{ (p.count / total * 100) | round(1) if total > 0
+              else 0 }} % |
+
+              {% endfor %}
+
+              {% set rest = total - (data | sum(attribute='count')) %}
+
+              {% if rest > 0 -%}
+
+              | Autres | {{ rest }} | {{ (rest / total * 100) | round(1) }} % |
+
+              {% endif %}
+
+              {% else %}
+
+              Aucune alerte locale sur 24 h.
+
+              {% endif %}
+            grid_options:
+              columns: 12
+          - type: markdown
+            title: Scénarios détectés (24 h)
+            content: >
+              {% set ent = 'sensor.crowdsec_alert_stats' %}
+
+              {% set raw = state_attr(ent, 'scenarios_24h') %}
+
+              {% set data = (raw | from_json([])) if raw is string else (raw or
+              []) %}
+
+              {% set total = states(ent) | int(0) %}
+
+              {% if not has_value(ent) %}
+
+              ⚪ Données indisponibles.
+
+              {% elif data %}
+
+              | Scénario | Alertes |
+
+              | :--- | ---: |
+
+              {% for s in data -%}
+
+              | {{ (s.scenario or 'Inconnu') | replace('crowdsecurity/', '') |
+              replace('|', '/') | e }} | {{ s.count }} |
+
+              {% endfor %}
+
+              {% set rest = total - (data | sum(attribute='count')) %}
+
+              {% if rest > 0 -%}
+
+              | Autres | {{ rest }} |
+
+              {% endif %}
+
+              {% else %}
+
+              Aucune alerte locale sur 24 h.
+
+              {% endif %}
+            grid_options:
+              columns: 12
       - type: grid
         cards:
           - type: heading
@@ -285,5 +474,109 @@ views:
               {% else %}
                 Aucune décision communautaire disponible.
               {% endif %}
+          - type: markdown
+            title: 🚨 Dernière alerte locale
+            content: >
+              {% set ent = 'sensor.crowdsec_last_local_alert' %}
+
+              {% macro literal(value) -%}
+                `{{ (value or '—') | string | replace('`', "'") | replace('\n', ' ') | replace('\r', ' ') }}`
+              {%- endmacro %}
+
+              {% if not has_value(ent) %}
+
+              ⚪ Données indisponibles.
+
+              {% elif states(ent) | int(0) == 0 %}
+
+              Aucune alerte locale conservée.
+
+              {% else %}
+
+              ### {{ literal(state_attr(ent, 'ip')) }}
+
+
+              - **Pays :** {{ literal(state_attr(ent, 'country')) }}
+
+              - **Réseau :** {{ literal(state_attr(ent, 'as_name')) }}
+
+              - **ASN :** {{ literal(state_attr(ent, 'as_number')) }}
+
+              - **Scénario :** {{ literal(state_attr(ent, 'scenario')) }}
+
+              - **Événements :** {{ state_attr(ent, 'events_count') | int(0) }}
+
+              - **Décisions conservées :** {{ literal(state_attr(ent,
+              'recorded_decisions')) }}
+
+
+              {% set ts = state_attr(ent, 'alert_ts') | int(0) %}
+
+              {% if ts > 0 -%}
+
+              Détection : {{ ts | timestamp_custom('%d/%m/%Y à %H:%M', true) }}
+
+              {% endif %}
+
+
+              {% if state_attr(ent, 'target_uri') not in [none, '—', ''] or
+                    state_attr(ent, 'method') not in [none, '—', ''] or
+                    state_attr(ent, 'http_status') not in [none, '—', ''] or
+                    state_attr(ent, 'user_agent') not in [none, '—', ''] %}
+              **Contexte HTTP enregistré**
+
+
+              - **URL :** {{ literal(state_attr(ent, 'target_uri')) }}
+
+              - **Méthode :** {{ literal(state_attr(ent, 'method')) }}
+
+              - **Statut HTTP :** {{ literal(state_attr(ent, 'http_status')) }}
+
+              - **User-Agent :** {{ literal(state_attr(ent, 'user_agent')) }}
+
+              {% endif %}
+
+              {% endif %}
+            grid_options:
+              columns: 12
+          - type: markdown
+            title: 5 dernières alertes locales (7 j)
+            content: >
+              {% set ent = 'sensor.crowdsec_alert_stats' %}
+
+              {% set raw = state_attr(ent, 'latest_alerts') %}
+
+              {% set data = (raw | from_json([])) if raw is string else (raw or
+              []) %}
+
+              {% if not has_value(ent) %}
+
+              ⚪ Données indisponibles.
+
+              {% elif data %}
+
+              {% for a in data %}
+
+              **{{ (a.ip or 'IP inconnue') | replace('`', "'") | e }}** · {{
+              a.country | e }}
+
+
+              {{ (a.scenario or '—') | replace('crowdsecurity/', '') | e }}  
+
+              {{ a.ts | timestamp_custom('%d/%m à %H:%M', true) }} · {{ a.events
+              }} événement(s)
+
+
+              {% if not loop.last %}---{% endif %}
+
+              {% endfor %}
+
+              {% else %}
+
+              Aucune alerte locale conservée sur 7 jours.
+
+              {% endif %}
+            grid_options:
+              columns: 12
     max_columns: 4
     cards: []
