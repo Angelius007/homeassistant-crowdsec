@@ -1,3 +1,166 @@
+
+sql:
+  - name: CrowdSec Firewall Metrics
+    unique_id: crowdsec_firewall_metrics
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true"
+    column: dropped_packets
+    unit_of_measurement: "paquets"
+    icon: mdi:shield-check
+    query: >
+      SELECT
+        SUM(CASE WHEN name='dropped' AND unit='packet'
+          THEN value ELSE 0 END) AS dropped_packets,
+        SUM(CASE WHEN name='dropped' AND unit='byte'
+          THEN value ELSE 0 END) AS dropped_bytes,
+        SUM(CASE WHEN name='processed' AND unit='packet'
+          THEN value ELSE 0 END) AS processed_packets,
+        SUM(CASE WHEN name='processed' AND unit='byte'
+          THEN value ELSE 0 END) AS processed_bytes,
+        SUM(CASE WHEN name='dropped' AND unit='packet'
+          AND origin='CAPI'
+          THEN value ELSE 0 END) AS dropped_capi,
+        SUM(CASE WHEN name='dropped' AND unit='packet'
+          AND origin='crowdsec'
+          THEN value ELSE 0 END) AS dropped_crowdsec,
+        SUM(CASE WHEN name='dropped' AND unit='packet'
+          AND origin='cscli'
+          THEN value ELSE 0 END) AS dropped_manual,
+        SUM(CASE WHEN name='dropped' AND unit='packet'
+          AND origin='cscli-import'
+          THEN value ELSE 0 END) AS dropped_import,
+        MAX(ts) AS last_report
+      FROM (
+        SELECT DISTINCT
+          json_extract(batch.value,'$.meta.utc_now_timestamp') AS ts,
+          COALESCE(json_extract(item.value,'$.labels.origin'),'') AS origin,
+          COALESCE(json_extract(item.value,'$.labels.ip_type'),'') AS ip_type,
+          json_extract(item.value,'$.name') AS name,
+          json_extract(item.value,'$.unit') AS unit,
+          json_extract(item.value,'$.value') AS value
+        FROM metrics AS m
+        CROSS JOIN json_each(m.payload,'$.metrics') AS batch
+        CROSS JOIN json_each(batch.value,'$.items') AS item
+        WHERE m.generated_type='RC'
+          AND m.generated_by='cs-firewall-bouncer'
+          AND json_extract(item.value,'$.name') IN ('dropped','processed')
+      )
+      WHERE ts IS NOT NULL AND value IS NOT NULL AND unit IS NOT NULL
+      LIMIT 1;
+
+  # Décisions actives CrowdSec
+  - name: CrowdSec Decisions
+    unique_id: crowdsec_decisions_sql
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true&timeout=10"
+    column: total
+    unit_of_measurement: "décisions"
+    icon: mdi:block-helper
+    query: >
+      SELECT
+        COUNT(*) AS total,
+        COUNT(CASE WHEN origin = 'CAPI' THEN 1 END) AS capi,
+        COUNT(CASE WHEN origin = 'crowdsec' THEN 1 END) AS crowdsec,
+        COUNT(CASE WHEN origin = 'cscli' THEN 1 END) AS manual,
+        COUNT(CASE WHEN origin = 'cscli-import' THEN 1 END) AS imported,
+        COUNT(CASE WHEN LOWER(scope) = 'ip' THEN 1 END) AS ip,
+        COUNT(CASE WHEN LOWER(scope) = 'range' THEN 1 END) AS ranges
+      FROM decisions
+      WHERE julianday("until") > julianday('now')
+        AND simulated = 0;
+
+  # Dernière décision enregistrée
+  - name: CrowdSec Last Decision
+    unique_id: crowdsec_last_decision
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true&timeout=10"
+    column: value
+    icon: mdi:shield-alert
+    query: >
+      SELECT
+        id AS decision_id,
+        value,
+        origin,
+        scenario,
+        scope,
+        type,
+        CAST(strftime('%s', created_at) AS INTEGER) AS created_ts,
+        CAST(strftime('%s', "until") AS INTEGER) AS expiration_ts
+      FROM decisions
+      WHERE simulated = 0
+      ORDER BY id DESC
+      LIMIT 1;
+
+  # Statut du véritable firewall bouncer
+  - name: CrowdSec Bouncer Status
+    unique_id: crowdsec_bouncer_status_sql
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true&timeout=10"
+    column: status
+    icon: mdi:wall-fire
+    query: >
+      SELECT
+        CASE
+          WHEN b.id IS NULL THEN 'unknown'
+          WHEN b.revoked = 1 THEN 'revoked'
+          WHEN strftime('%s', b.last_pull) IS NULL THEN 'unknown'
+          WHEN (
+            strftime('%s', 'now') -
+            strftime('%s', b.last_pull)
+          ) BETWEEN 0 AND 60 THEN 'online'
+          ELSE 'offline'
+        END AS status,
+        b.name AS bouncer_name,
+        b.version AS version,
+        b.ip_address AS ip_address,
+        CAST(strftime('%s', b.last_pull) AS INTEGER) AS last_pull
+      FROM (SELECT 1)
+      LEFT JOIN bouncers AS b
+        ON b.name = 'cs-firewall-bouncer'
+      LIMIT 1;
+
+  # Dernière décision issue d'une détection locale
+  - name: CrowdSec Last Local Decision
+    unique_id: crowdsec_last_local_decision
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true"
+    column: value
+    icon: mdi:shield-alert
+    query: >
+      SELECT
+        id,
+        value,
+        origin,
+        scenario,
+        scope,
+        type,
+        created_at,
+        CAST(strftime('%s', created_at) AS INTEGER) AS created_ts
+      FROM decisions
+      WHERE origin = 'crowdsec'
+        AND simulated = 0
+        AND type = 'ban'
+      ORDER BY id DESC
+      LIMIT 1;
+
+  # Dernière décision issue de la communauté CrowdSec
+  - name: CrowdSec Last CAPI Decision
+    unique_id: crowdsec_last_capi_decision
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true"
+    column: value
+    icon: mdi:shield-globe
+    query: >
+      SELECT
+        id,
+        value,
+        origin,
+        scenario,
+        scope,
+        type,
+        created_at,
+        CAST(strftime('%s', created_at) AS INTEGER) AS created_ts
+      FROM decisions
+      WHERE origin = 'CAPI'
+        AND simulated = 0
+        AND type = 'ban'
+      ORDER BY id DESC
+      LIMIT 1;
+
 rest:
     # Recuperation des decisions Crowdsec avec XXXXXXX-crowdsec le nom du serveur local crowdsec
   - resource: http://XXXXXXX-crowdsec:8080/v1/decisions
