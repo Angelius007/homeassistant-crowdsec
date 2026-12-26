@@ -1,0 +1,32 @@
+# Immediate detection of sensitive HTTP probing
+
+type: trigger
+#debug: true
+
+name: local/nginx-sensitive-probing
+description: "Detect highly suspicious HTTP requests targeting sensitive resources"
+
+filter: >-
+  evt.Meta.service == 'http' &&
+  evt.Meta.http_status == '444' &&
+  (
+    evt.Meta.http_path matches '(?i)(^|/)[.]env([./?]|$)' ||
+    evt.Meta.http_path matches '(?i)(^|/)[.]git(/|[?]|$)' ||
+    evt.Meta.http_path matches '(?i)^/druid/index[.]html([?]|$)' ||
+    evt.Meta.http_path matches '(?i)^/cgi-bin/ViewLog[.]asp([?]|$)'
+  )
+
+groupby: "evt.Meta.source_ip"
+
+blackhole: 5m
+
+labels:
+  remediation: true
+  label: "HTTP sensitive resource probing"
+  classification:
+    - attack.T1595
+  behavior: "http:scan"
+  spoofable: 0
+  service: http
+  confidence: 9
+  
