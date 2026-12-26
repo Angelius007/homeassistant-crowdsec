@@ -41,28 +41,22 @@ Paramétrage à personnaliser :
 
 - Modifier la configuration en vue YAML : 
 ```yaml
-acquisition: |
-  --- 
+acquisition: >
+  ---
+
   source: journalctl
 
-  journalctl_filter: 
+  journalctl_filter:
     - "--directory=/var/log/journal/"
   labels:
     type: syslog
-
-  --- 
-  source: journalctl
-
-  journalctl_filter: 
-    - "--directory=/var/log/journal/"
-  labels:
-    type: nginx
-  transform:
-  "ReplaceAll(evt.Line.Raw,'addon_a0d7b954_nginxproxymanager','nginx')"
+  transform: "Replace(Replace(evt.Line.Raw, ' app_a0d7b954_nginxproxymanager[',
+  ' nginx-proxy-manager[', 1), ' addon_a0d7b954_nginxproxymanager[', '
+  nginx-proxy-manager[', 1)"
 disable_lapi: false
-remote_lapi_url: ""
-agent_username: ""
-agent_password: ""
+remote_lapi_url: ''
+agent_username: ''
+agent_password: ''
 collections:
   - crowdsecurity/home-assistant
   - crowdsecurity/nginx
@@ -73,6 +67,7 @@ postoverflows: []
 parsers_to_disable: []
 scenarios_to_disable: []
 disable_online_api: false
+
 ```
 
 ### Installation de Crowdsec Firewall Bouncer
