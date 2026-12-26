@@ -160,6 +160,162 @@ sql:
         AND type = 'ban'
       ORDER BY id DESC
       LIMIT 1;
+  - name: CrowdSec Alert Stats
+    unique_id: crowdsec_alert_stats
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true&timeout=10"
+    column: alerts_24h
+    icon: mdi:shield-alert-outline
+    unit_of_measurement: alertes
+    query: >
+      SELECT * FROM (
+        WITH local_alerts AS (
+          SELECT id, unixepoch(created_at) AS ts, scenario,
+                 NULLIF(TRIM(source_ip), '') AS ip,
+                 COALESCE(NULLIF(UPPER(TRIM(source_country)), ''), '??') AS country,
+                 COALESCE(events_count, 0) AS events_count
+          FROM alerts
+          WHERE LOWER(kind) = 'crowdsec'
+            AND COALESCE(simulated, 0) = 0
+            AND unixepoch(created_at) BETWEEN unixepoch('now', '-7 days')
+                                          AND unixepoch('now')
+        ),
+        recent AS (
+          SELECT * FROM local_alerts
+          WHERE ts >= unixepoch('now', '-24 hours')
+        )
+        SELECT
+          (SELECT COUNT(*) FROM recent) AS alerts_24h,
+          (SELECT COUNT(*) FROM local_alerts) AS alerts_7d,
+          (SELECT COUNT(DISTINCT ip) FROM recent) AS unique_ips_24h,
+          (SELECT COALESCE(SUM(events_count), 0) FROM recent) AS events_24h,
+          (
+            SELECT json_group_array(json_object(
+              'country', country, 'count', n
+            ))
+            FROM (
+              SELECT country, COUNT(*) AS n FROM recent
+              GROUP BY country ORDER BY n DESC, country LIMIT 10
+            )
+          ) AS countries_24h,
+          (
+            SELECT json_group_array(json_object(
+              'scenario', scenario, 'count', n
+            ))
+            FROM (
+              SELECT scenario, COUNT(*) AS n FROM recent
+              GROUP BY scenario ORDER BY n DESC, scenario LIMIT 8
+            )
+          ) AS scenarios_24h,
+          (
+            SELECT json_group_array(json_object('ts', hour_ts, 'count', n))
+            FROM (
+              SELECT (ts / 3600) * 3600 AS hour_ts, COUNT(*) AS n
+              FROM local_alerts
+              WHERE ts >= (unixepoch('now') / 3600) * 3600 - 23 * 3600
+              GROUP BY hour_ts ORDER BY hour_ts
+            )
+          ) AS hourly,
+          (
+            SELECT json_group_array(json_object(
+              'id', id, 'ts', ts, 'ip', ip, 'country', country,
+              'scenario', scenario, 'events', events_count
+            ))
+            FROM (
+              SELECT * FROM local_alerts ORDER BY ts DESC, id DESC LIMIT 5
+            )
+          ) AS latest_alerts
+      ) LIMIT 1;
+
+  - name: CrowdSec Last Local Alert
+    unique_id: crowdsec_last_local_alert
+    db_url: "sqlite:///file:/config/.storage/crowdsec/data/crowdsec.db?mode=ro&uri=true&timeout=10"
+    column: alert_id
+    icon: mdi:shield-search
+    query: >
+      SELECT * FROM (
+        WITH latest AS (
+          SELECT *
+          FROM alerts
+          WHERE LOWER(kind) = 'crowdsec'
+            AND COALESCE(simulated, 0) = 0
+          ORDER BY unixepoch(created_at) DESC, id DESC
+          LIMIT 1
+        ),
+        alert_context AS (
+          SELECT m.key, CAST(j.value AS TEXT) AS value
+          FROM meta m JOIN latest a ON m.alert_metas = a.id
+          JOIN json_each(
+            CASE WHEN json_valid(m.value)
+                 THEN m.value
+                 ELSE json_array(m.value)
+            END
+          ) j ON 1 = 1
+        ),
+        event_context AS (
+          SELECT
+            CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.key') END AS key,
+            CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.value') END AS value
+          FROM latest a JOIN events e ON e.alert_events = a.id
+          JOIN json_each(
+            CASE WHEN json_valid(e.serialized) THEN e.serialized ELSE '[]' END
+          ) j ON 1 = 1
+          WHERE j.type = 'object'
+        ),
+        context_values AS (
+          SELECT key, value, 0 AS priority FROM alert_context
+          UNION ALL
+          SELECT
+            CASE key
+              WHEN 'http_path' THEN 'target_uri'
+              WHEN 'http_user_agent' THEN 'user_agent'
+              WHEN 'http_verb' THEN 'method'
+              WHEN 'http_status' THEN 'status'
+            END,
+            value, 1
+          FROM event_context
+          WHERE key IN ('http_path', 'http_user_agent', 'http_verb', 'http_status')
+        ),
+        context_groups AS (
+          SELECT key, priority,
+                 SUBSTR(GROUP_CONCAT(value, ' · '), 1, 300) AS detail
+          FROM (
+            SELECT DISTINCT key, priority, value
+            FROM context_values
+            WHERE value IS NOT NULL AND value <> ''
+          )
+          GROUP BY key, priority
+        )
+        SELECT COALESCE(a.id, 0) AS alert_id,
+               COALESCE(NULLIF(a.source_ip, ''), NULLIF(a.source_value, ''), '—') AS ip,
+               COALESCE(NULLIF(a.source_country, ''), '??') AS country,
+               COALESCE(NULLIF(a.source_as_name, ''), '—') AS as_name,
+               COALESCE(NULLIF(a.source_as_number, ''), '—') AS as_number,
+               COALESCE(a.scenario, '—') AS scenario,
+               COALESCE(a.events_count, 0) AS events_count,
+               unixepoch(a.created_at) AS alert_ts,
+               COALESCE((
+                 SELECT GROUP_CONCAT(DISTINCT d.type)
+                 FROM decisions d
+                 WHERE d.alert_decisions = a.id AND COALESCE(d.simulated, 0) = 0
+               ), '—') AS recorded_decisions,
+               COALESCE((
+                 SELECT detail FROM context_groups
+                 WHERE key = 'target_uri' ORDER BY priority LIMIT 1
+               ), '—') AS target_uri,
+               COALESCE((
+                 SELECT detail FROM context_groups
+                 WHERE key = 'method' ORDER BY priority LIMIT 1
+               ), '—') AS method,
+               COALESCE((
+                 SELECT detail FROM context_groups
+                 WHERE key = 'status' ORDER BY priority LIMIT 1
+               ), '—') AS http_status,
+               COALESCE((
+                 SELECT detail FROM context_groups
+                 WHERE key = 'user_agent' ORDER BY priority LIMIT 1
+               ), '—') AS user_agent
+        FROM (SELECT 1) LEFT JOIN latest a ON 1 = 1
+      ) LIMIT 1;
 
 rest:
     # Recuperation des decisions Crowdsec avec XXXXXXX-crowdsec le nom du serveur local crowdsec
